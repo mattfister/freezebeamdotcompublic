@@ -137,4 +137,21 @@ const GAMES = [
       { type: "image", src: "images/evoplasm/screenshot3.png" },
     ]
   },
+  {
+    title: "Extranaut",
+    year: 2010,
+    yearDisplay: "2010–2026",
+    url: "https://freezebeam.itch.io/extranaut",
+    platforms: [
+      { name: "itch", url: "https://freezebeam.itch.io/extranaut" },
+    ],
+    description: "Explore and collect alien artifacts on Planet Zorta Prime in this jetpacking Metroidvania.",
+    capsule: "images/extranaut/capsule.gif",
+    media: [
+      { type: "image", src: "images/extranaut/screenshot1.png" },
+      { type: "image", src: "images/extranaut/screenshot2.png" },
+      { type: "image", src: "images/extranaut/screenshot4.png" },
+      { type: "image", src: "images/extranaut/screenshot5.png" },
+    ]
+  },
 ];
