@@ -85,6 +85,8 @@ const S = {
   zoom: 1, panX: 0, panY: 0,
   pointer: null,          // last pointer pos in screen px
   space: false,
+  shift: false,
+  lastEnd: null,          // where the last brush stroke ended {set, x, y} (set-local), for Shift+click lines
   action: null,           // current drag action
   live: null,             // in-progress stroke {set, layer, canvas, erase, alpha}
   liveCanvas: null,
@@ -216,6 +218,17 @@ const drawCursor = () => {
   if (!p || S.space || S.action?.type === 'pan') return;
   const t = TOOLS[S.tool];
   vctx.save();
+  const le = S.lastEnd;
+  if (S.shift && !S.action && STRAIGHT_TOOLS.has(S.tool) && le && le.set === S.activeSet) {
+    // Shift+click preview: dashed line from the last stroke's end
+    vctx.strokeStyle = 'rgba(255,255,255,.6)';
+    vctx.setLineDash([4, 4]);
+    vctx.beginPath();
+    vctx.moveTo((le.x + Math.round(le.set.ox)) * S.zoom + S.panX, (le.y + Math.round(le.set.oy)) * S.zoom + S.panY);
+    vctx.lineTo(p.x, p.y);
+    vctx.stroke();
+    vctx.setLineDash([]);
+  }
   if ('size' in t.opts) {
     let r = (t.opts.size / 2) * S.zoom;
     if (S.tool === 'strokeErase') r = t.opts.size; // screen px
@@ -281,7 +294,7 @@ const updateStatus = (docPt) => {
   const parts = [`${Math.round(S.zoom * 100)}%`, `${d.width}×${d.height}`];
   if (docPt) parts.push(`${Math.round(docPt.x)}, ${Math.round(docPt.y)}`);
   if (set) parts.push(`${set.name} › ${SF.LAYER_INFO[S.activeLayer].label}`);
-  parts.push('Space+drag pan · wheel zoom · 0 fit · [ ] size · right-click pick');
+  parts.push('Space+drag pan · wheel zoom · 0 fit · [ ] size · right-click pick · Shift straight line');
   $('#status').textContent = parts.join('   ·   ');
 };
 
@@ -316,7 +329,7 @@ const strokeRegion = (set, lp, opts) => {
 };
 
 // Strokes that render their whole path each frame (ink, scatter, flat brush, eraser).
-const beginPathStroke = (set, p, e) => {
+const beginPathStroke = (set, p, e, straight = false) => {
   const tool = S.tool;
   const o = TOOLS[tool].opts;
   const layer = toolLayer();
@@ -328,6 +341,7 @@ const beginPathStroke = (set, p, e) => {
     pressureAmt: tool === 'fine' ? 0.6 : tool === 'scatter' ? 0.5 : 0.35,
     velocityAmt: tool === 'fine' ? 0.25 : 0,
     minDist: Math.max(0.35, 0.75 / S.zoom),
+    straight,
   });
   const lp = toLocal(set, p);
   const region = layer === 'ink' ? null : strokeRegion(set, lp, o);
@@ -355,6 +369,7 @@ const beginPathStroke = (set, p, e) => {
     },
     end() {
       rec.end();
+      rememberEnd(set, rec.pts);
       if (isInk || layer === 'ink') act({ t: 'ink', set: set.id, op });
       else {
         const ev = { t: 'raster', set: set.id, layer, erase, color: S.colors.paint, pts: op.pts };
@@ -370,9 +385,9 @@ const beginPathStroke = (set, p, e) => {
 };
 
 // Wash: soft stamps accumulate into the live mask; texture is baked on release.
-const beginWash = (set, p, e) => {
+const beginWash = (set, p, e, straight = false) => {
   const o = TOOLS.wash.opts;
-  const rec = new SF.StrokeRecorder({ lazy: o.lazy / S.zoom, smooth: o.smooth, size: o.size, minDist: 1 });
+  const rec = new SF.StrokeRecorder({ lazy: o.lazy / S.zoom, smooth: o.smooth, size: o.size, minDist: 1, straight });
   const lp = toLocal(set, p);
   const region = strokeRegion(set, lp, o);
   if (region === false) return null;
@@ -414,17 +429,27 @@ const beginWash = (set, p, e) => {
       carry = len - (t - spacing);
     }
   };
+  // Straight lines rewrite the whole path, so restamp from scratch.
+  const restamp = () => {
+    const r = SF.Actions.stampRect(set.doc, ev.stamps);
+    if (r) clearLive(r);
+    ev.stamps.length = 0;
+    done = 0;
+    carry = 0;
+    flush();
+  };
   S.live = { set, layer: 'shade', canvas: S.liveCanvas, erase: false, alpha: o.opacity * 0.85 };
   flush();
   const a = {
     type: 'stroke', set, rec,
     move(p2, e2) {
       const l = toLocal(set, p2);
-      if (rec.move(l.x, l.y, pressureOf(e2), e2.timeStamp, S.zoom)) a.redrawLive = flush;
+      if (rec.move(l.x, l.y, pressureOf(e2), e2.timeStamp, S.zoom)) a.redrawLive = straight ? restamp : flush;
     },
     end() {
       rec.end();
-      flush();
+      if (!straight) flush();
+      rememberEnd(set, rec.pts);
       const rect = SF.Actions.stampRect(set.doc, ev.stamps);
       act(ev);
       if (rect) clearLive(rect);
@@ -432,6 +457,42 @@ const beginWash = (set, p, e) => {
     },
   };
   return a;
+};
+
+// Shift+drag: straight line from press to release. Shift+click (no drag):
+// straight line from where the last brush stroke on this set ended.
+const STRAIGHT_TOOLS = new Set(['fine', 'scatter', 'flat', 'erase', 'wash']);
+const rememberEnd = (set, pts) => {
+  const n = pts.length;
+  if (n) S.lastEnd = { set, x: pts[n - 3], y: pts[n - 2] };
+};
+const beginStroke = (set, p, e, straight) =>
+  (S.tool === 'wash' ? beginWash : beginPathStroke)(set, p, e, straight);
+const beginStraight = (set, p, e) => {
+  const sp0 = screenPt(e);
+  const le = S.lastEnd && S.lastEnd.set === set ? S.lastEnd : null;
+  let inner;
+  return {
+    type: 'straight', set,
+    move(p2, e2) {
+      if (inner !== undefined) { if (inner) inner.move(p2, e2); return; } // rest of a coalesced batch
+      const sp = screenPt(e2);
+      if (Math.hypot(sp.x - sp0.x, sp.y - sp0.y) < 4) return;
+      // it's a drag: hand off to a real stroke anchored at the press point
+      inner = beginStroke(set, p, e, true);
+      S.action = inner;
+      if (inner) inner.move(p2, e2);
+    },
+    end() {
+      if (!le) { toast('Shift+click draws a line from the end of your last stroke'); return; }
+      const from = { x: le.x + Math.round(set.ox), y: le.y + Math.round(set.oy) };
+      const inner = beginStroke(set, from, e, true);
+      if (!inner) return;
+      inner.move(p, e);
+      if (inner.redrawLive) inner.redrawLive();
+      inner.end();
+    },
+  };
 };
 
 const beginStrokeErase = (set, p) => {
@@ -528,6 +589,7 @@ view.addEventListener('pointerdown', (e) => {
   const set = requireSet();
   if (!set) return;
   if (tool.layer && S.activeLayer !== tool.layer) { S.activeLayer = tool.layer; renderSets(); }
+  if (e.shiftKey && STRAIGHT_TOOLS.has(S.tool)) { S.action = beginStraight(set, p, e); S.viewDirty = true; return; }
   switch (S.tool) {
     case 'fine': case 'scatter': case 'flat': case 'erase':
       S.action = beginPathStroke(set, p, e); break;
@@ -542,6 +604,7 @@ view.addEventListener('pointerdown', (e) => {
 view.addEventListener('pointermove', (e) => {
   const sp = screenPt(e);
   S.pointer = sp;
+  S.shift = e.shiftKey;
   S.viewDirty = true;
   const a = S.action;
   updateStatus(toDoc(sp.x, sp.y));
@@ -594,6 +657,7 @@ const isTyping = () => {
   return a && (a.tagName === 'INPUT' && a.type !== 'range' && a.type !== 'checkbox' || a.tagName === 'TEXTAREA' || a.isContentEditable);
 };
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Shift' && !S.shift) { S.shift = true; S.viewDirty = true; }
   if (isTyping()) return;
   const k = e.key.toLowerCase();
   const mod = e.ctrlKey || e.metaKey;
@@ -639,8 +703,9 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => {
   if (e.code === 'Space') { S.space = false; updateCursor(); S.viewDirty = true; }
+  if (e.key === 'Shift') { S.shift = false; S.viewDirty = true; }
 });
-window.addEventListener('blur', () => { S.space = false; updateCursor(); });
+window.addEventListener('blur', () => { S.space = false; S.shift = false; updateCursor(); });
 
 // ---------------------------------------------------------------- toolbar
 const selectTool = (id) => {

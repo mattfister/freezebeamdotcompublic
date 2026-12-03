@@ -5,10 +5,11 @@
 SF.Ink = {};
 
 // Records stabilized points [x, y, w, ...] from raw pointer input.
-// `lazy` is the string length in doc px, `smooth` 0..1.
+// `lazy` is the string length in doc px, `smooth` 0..1. `straight` makes the
+// stroke an evenly sampled line from the start point to the latest point.
 SF.StrokeRecorder = class {
-  constructor({ lazy = 0, smooth = 0, size = 3, pressureAmt = 0.6, velocityAmt = 0.25, minDist = 0.75 }) {
-    Object.assign(this, { lazy, smooth, size, pressureAmt, velocityAmt, minDist });
+  constructor({ lazy = 0, smooth = 0, size = 3, pressureAmt = 0.6, velocityAmt = 0.25, minDist = 0.75, straight = false }) {
+    Object.assign(this, { lazy, smooth, size, pressureAmt, velocityAmt, minDist, straight });
     this.pts = [];
   }
   widthFor(pressure, speed) {
@@ -17,6 +18,7 @@ SF.StrokeRecorder = class {
     return Math.max(0.3, this.size * (1 + p) * (1 - v));
   }
   begin(x, y, pressure, t) {
+    this.start = { x, y };
     this.raw = { x, y };
     this.brush = { x, y };
     this.s = { x, y };
@@ -28,6 +30,7 @@ SF.StrokeRecorder = class {
   }
   // `screenScale` = screen px per doc px, so substeps/velocity are in screen space.
   move(x, y, pressure, t, screenScale) {
+    if (this.straight) { this.lineTo(x, y); return true; }
     const dx = x - this.raw.x, dy = y - this.raw.y;
     const dist = Math.hypot(dx, dy);
     const dt = Math.max(1, t - this.t);
@@ -57,6 +60,16 @@ SF.StrokeRecorder = class {
     this.raw = { x, y };
     this.pressure = pressure;
     return added;
+  }
+  // Straight mode: replace the points (in place, ops hold a reference) with the line.
+  lineTo(x, y) {
+    const { x: x0, y: y0 } = this.start;
+    const n = Math.max(1, Math.ceil(Math.hypot(x - x0, y - y0) / 2));
+    this.pts.length = 0;
+    for (let i = 0; i <= n; i++) this.pts.push(SF.lerp(x0, x, i / n), SF.lerp(y0, y, i / n), this.w);
+    this.raw = { x, y };
+    this.brush = { x, y };
+    this.s = { x, y };
   }
   pushIfFar(x, y, w) {
     const n = this.pts.length;
