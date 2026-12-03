@@ -44,6 +44,35 @@ SF.readPixels = (src, x, y, w, h) => {
   return c.getContext('2d').getImageData(0, 0, c.width, c.height);
 };
 
+// Remove near-invisible pixels (alpha < 8/255) from a layer, on the GPU: an SVG
+// filter thresholds alpha into a 0/1 mask, applied with destination-in, so
+// surviving pixels are untouched. Projects saved before canvas reads went
+// through SF.copyCanvas carry a faint noise haze (alpha ~1-3) over the whole
+// layer, which shows up as a hard edge once the set is moved.
+SF.stripFaintAlpha = (canvas) => {
+  const ctx = canvas.getContext('2d');
+  if (!('filter' in ctx)) return;
+  if (!document.getElementById('sf-alpha-threshold')) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', '0');
+    svg.setAttribute('height', '0');
+    svg.style.position = 'absolute';
+    const steps = new Array(32).fill(1);
+    steps[0] = 0; // alpha in [0, 1/32) -> 0, everything else -> 1
+    svg.innerHTML = `<filter id="sf-alpha-threshold" color-interpolation-filters="sRGB"><feComponentTransfer>
+      <feFuncA type="discrete" tableValues="${steps.join(' ')}"/></feComponentTransfer></filter>`;
+    document.body.append(svg);
+  }
+  const m = SF.makeCanvas(canvas.width, canvas.height);
+  const mx = m.getContext('2d');
+  mx.filter = 'url(#sf-alpha-threshold)';
+  mx.drawImage(canvas, 0, 0);
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.drawImage(m, 0, 0);
+  ctx.restore();
+};
+
 SF.makeCanvas = (w, h) => {
   const c = document.createElement('canvas');
   c.width = w;

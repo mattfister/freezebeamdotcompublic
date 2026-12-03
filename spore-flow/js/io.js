@@ -58,6 +58,7 @@ SF.IO.deserialize = async (data) => {
     for (const k of ['flat', 'shade']) {
       if (!sd[k]) continue;
       s.ctx(k).drawImage(await loadImage(sd[k]), 0, 0);
+      SF.stripFaintAlpha(s.layers[k].canvas);
       s.touch(k);
     }
   }
