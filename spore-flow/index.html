@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spore Flow</title>
+<link rel="stylesheet" href="css/style.css?v=c30b143">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand">Spore<span>Flow</span></div>
+  <div id="tools" class="group"></div>
+  <div id="toolopts" class="group opts"></div>
+  <div class="spacer"></div>
+  <div class="group">
+    <button id="btnUndo" class="icon" title="Undo (Ctrl+Z)">↶</button>
+    <button id="btnRedo" class="icon" title="Redo (Ctrl+Shift+Z)">↷</button>
+  </div>
+  <div class="group">
+    <button id="btnNew" title="New scene">New</button>
+    <button id="btnOpen" title="Open project (Ctrl+O)">Open</button>
+    <button id="btnSave" title="Save project (Ctrl+S)">Save</button>
+    <button id="btnCopy" title="Copy scene image to clipboard (Ctrl+C)&#10;Shift+click: copy active set only (transparent)">Copy</button>
+    <div class="menu">
+      <button id="btnExport" class="accent">Export ▾</button>
+      <div class="menu-items" id="exportMenu">
+        <button data-export="png">Flattened scene PNG</button>
+        <button data-export="set">Active set PNG (transparent, trimmed)</button>
+        <button data-export="zip">All sets + layers ZIP</button>
+        <button data-export="video">Timelapse video…</button>
+      </div>
+    </div>
+  </div>
+  <input type="file" id="fileOpen" accept=".json,application/json" hidden>
+</header>
+
+<main>
+  <div id="stage">
+    <canvas id="view"></canvas>
+    <div id="status"></div>
+    <div id="toast"></div>
+  </div>
+  <aside id="sidebar">
+    <section>
+      <h2>Color</h2>
+      <div class="swatches">
+        <button class="swatch-big" id="swInk" data-target="ink"><i></i><span>Ink</span></button>
+        <button class="swatch-big" id="swPaint" data-target="paint"><i></i><span>Paint</span></button>
+        <label class="custom" title="Custom color"><input type="color" id="customColor"><span>Custom…</span></label>
+      </div>
+      <div id="palette"></div>
+    </section>
+    <section class="grow">
+      <h2>Layer Sets
+        <span class="h-actions">
+          <button id="setAdd" title="New layer set">＋</button>
+          <button id="setDup" title="Duplicate set">⧉</button>
+          <button id="setUp" title="Move forward">▲</button>
+          <button id="setDown" title="Move back">▼</button>
+          <button id="setDel" title="Delete set">✕</button>
+        </span>
+      </h2>
+      <div id="sets"></div>
+      <div id="skyCard" class="set sky">
+        <div class="set-head">
+          <label class="eye"><input type="checkbox" id="skyOn"><span></span></label>
+          <span class="name">Sky / Mist</span>
+        </div>
+        <div class="props">
+          <label class="row">Top <input type="color" id="skyTop"></label>
+          <label class="row">Horizon <input type="color" id="skyBottom"></label>
+          <label class="row">Mist tint <input type="color" id="mistColor"></label>
+        </div>
+      </div>
+    </section>
+    <section>
+      <h2>Finish</h2>
+      <label class="slider">Paper &amp; film grain <input type="range" id="grain" min="0" max="1" step="0.01"><output></output></label>
+    </section>
+  </aside>
+</main>
+
+<dialog id="newDialog">
+  <form method="dialog">
+    <h3>New scene</h3>
+    <div class="presets">
+      <button type="button" data-wh="1200x1800">Poster 1200×1800</button>
+      <button type="button" data-wh="1920x1080">Landscape 1920×1080</button>
+      <button type="button" data-wh="1024x1024">Square 1024</button>
+      <button type="button" data-wh="2048x2048">Square 2048</button>
+      <button type="button" data-wh="512x512">Sprite 512</button>
+    </div>
+    <div class="wh">
+      <label>W <input type="number" id="newW" min="64" max="4096" value="1200"></label>
+      <label>H <input type="number" id="newH" min="64" max="4096" value="1800"></label>
+    </div>
+    <p class="note">The current scene will be replaced (save it first if needed).</p>
+    <div class="actions">
+      <button value="cancel">Cancel</button>
+      <button value="ok" class="accent">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="videoDialog">
+  <h3>Timelapse video</h3>
+  <p class="note">Replays every stroke, fill and wash in the order you made them.
+    <span id="vInfo"></span></p>
+  <label class="slider vrow">Length <input type="range" id="vDur" min="5" max="180" step="1" value="20"><output>20s</output></label>
+  <label class="vrow">Size
+    <select id="vSize">
+      <option value="1080">1080 px (longest side)</option>
+      <option value="1440">1440 px</option>
+      <option value="1920" selected>1920 px</option>
+    </select>
+  </label>
+  <label class="vrow"><input type="checkbox" id="vSkipUndone" checked> Skip work that was undone</label>
+  <div id="vPreview"></div>
+  <progress id="vProgress" max="1" value="0"></progress>
+  <p class="note" id="vStatus"></p>
+  <div class="actions">
+    <button id="vCancel" type="button">Close</button>
+    <button id="vRender" type="button" class="accent">Render &amp; download</button>
+  </div>
+</dialog>
+
+<script src="js/util.js?v=c30b143"></script>
+<script src="js/ink.js?v=c30b143"></script>
+<script src="js/doc.js?v=c30b143"></script>
+<script src="js/paint.js?v=c30b143"></script>
+<script src="js/history.js?v=c30b143"></script>
+<script src="js/actions.js?v=c30b143"></script>
+<script src="js/io.js?v=c30b143"></script>
+<script src="js/timelapse.js?v=c30b143"></script>
+<script src="js/app.js?v=c30b143"></script>
+</body>
+</html>

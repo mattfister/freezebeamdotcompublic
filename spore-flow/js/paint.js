@@ -1,0 +1,157 @@
+// Raster paint algorithms: gap-tolerant bucket fill and watercolor wash commit.
+'use strict';
+
+SF.Paint = {};
+
+// Separable square dilation of a 0/1 mask by r px.
+SF.Paint.dilate = (src, W, H, r) => {
+  if (r <= 0) return src;
+  const tmp = new Uint8Array(W * H), out = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const row = y * W;
+    let count = 0;
+    for (let x = 0; x < Math.min(r, W); x++) count += src[row + x];
+    for (let x = 0; x < W; x++) {
+      if (x + r < W) count += src[row + x + r];
+      if (x - r - 1 >= 0) count -= src[row + x - r - 1];
+      tmp[row + x] = count > 0 ? 1 : 0;
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    let count = 0;
+    for (let y = 0; y < Math.min(r, H); y++) count += tmp[y * W + x];
+    for (let y = 0; y < H; y++) {
+      if (y + r < H) count += tmp[(y + r) * W + x];
+      if (y - r - 1 >= 0) count -= tmp[(y - r - 1) * W + x];
+      out[y * W + x] = count > 0 ? 1 : 0;
+    }
+  }
+  return out;
+};
+
+// Scanline flood fill over non-wall pixels. Returns {mask, bbox} or null.
+SF.Paint.flood = (walls, W, H, sx, sy) => {
+  const mask = new Uint8Array(W * H);
+  const stack = [sx, sy];
+  let x0 = sx, x1 = sx, y0 = sy, y1 = sy;
+  const open = (i) => !walls[i] && !mask[i];
+  while (stack.length) {
+    const y = stack.pop(), x = stack.pop();
+    let l = x;
+    const row = y * W;
+    if (!open(row + x)) continue;
+    while (l > 0 && open(row + l - 1)) l--;
+    let r = x;
+    while (r < W - 1 && open(row + r + 1)) r++;
+    for (let i = l; i <= r; i++) mask[row + i] = 1;
+    if (l < x0) x0 = l;
+    if (r > x1) x1 = r;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+    for (const ny of [y - 1, y + 1]) {
+      if (ny < 0 || ny >= H) continue;
+      const nrow = ny * W;
+      let inRun = false;
+      for (let i = l; i <= r; i++) {
+        if (open(nrow + i)) {
+          if (!inRun) { stack.push(i, ny); inRun = true; }
+        } else inRun = false;
+      }
+    }
+  }
+  return { mask, bbox: { x0, y0, x1, y1 } };
+};
+
+// Fill the region enclosed by the set's ink, onto its flat layer.
+// gap:   lines are dilated by this many px first so small breaks don't leak.
+// bleed: extra px the fill extends under the ink to kill anti-alias halos.
+// Returns the changed rect {x,y,w,h} (call before writing for undo) or null.
+SF.Paint.bucketFill = (set, x, y, { gap = 2, bleed = 1, color, threshold = 90, beforeWrite }) => {
+  const W = set.doc.width, H = set.doc.height;
+  const sx = Math.floor(x), sy = Math.floor(y);
+  if (sx < 0 || sy < 0 || sx >= W || sy >= H) return null;
+  const ink = set.ctx('ink').getImageData(0, 0, W, H).data;
+  const wall = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) wall[i] = ink[i * 4 + 3] > threshold ? 1 : 0;
+  if (wall[sy * W + sx]) return { error: 'Clicked on an ink line' };
+  const walls = SF.Paint.dilate(wall, W, H, gap);
+  if (walls[sy * W + sx]) {
+    // Clicked in the closed-off margin near a line: flood with no dilation instead.
+    return SF.Paint.bucketFill(set, x, y, { gap: 0, bleed, color, threshold, beforeWrite });
+  }
+  const res = SF.Paint.flood(walls, W, H, sx, sy);
+  const { mask, bbox } = res;
+  // Regrow by gap + bleed into the line margin / under the ink.
+  const grow = gap + bleed;
+  let bx0 = bbox.x0, by0 = bbox.y0, bx1 = bbox.x1, by1 = bbox.y1;
+  for (let k = 0; k < grow; k++) {
+    bx0 = Math.max(0, bx0 - 1); by0 = Math.max(0, by0 - 1);
+    bx1 = Math.min(W - 1, bx1 + 1); by1 = Math.min(H - 1, by1 + 1);
+    const add = [];
+    for (let yy = by0; yy <= by1; yy++) {
+      for (let xx = bx0; xx <= bx1; xx++) {
+        const i = yy * W + xx;
+        if (mask[i] || !walls[i]) continue;
+        if ((xx > 0 && mask[i - 1] === 1) || (xx < W - 1 && mask[i + 1] === 1) ||
+            (yy > 0 && mask[i - W] === 1) || (yy < H - 1 && mask[i + W] === 1)) add.push(i);
+      }
+    }
+    if (!add.length) break;
+    for (const i of add) mask[i] = 1;
+  }
+  const rect = { x: bx0, y: by0, w: bx1 - bx0 + 1, h: by1 - by0 + 1 };
+  if (beforeWrite) beforeWrite(rect);
+  const fctx = set.ctx('flat');
+  const img = fctx.getImageData(rect.x, rect.y, rect.w, rect.h);
+  const d = img.data;
+  const [r, g, b] = SF.hexToRgb(color);
+  for (let yy = 0; yy < rect.h; yy++) {
+    for (let xx = 0; xx < rect.w; xx++) {
+      if (!mask[(yy + rect.y) * W + xx + rect.x]) continue;
+      const o = (yy * rect.w + xx) * 4;
+      d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
+    }
+  }
+  fctx.putImageData(img, rect.x, rect.y);
+  set.touch('flat');
+  return rect;
+};
+
+// Bake a wash stroke (soft alpha mask in `maskCanvas`) into the shade layer:
+// pigment mottling from procedural noise, darker dried edges, clipped to flat.
+SF.Paint.commitWash = (set, maskCanvas, rect, { color, opacity, texture, edges }) => {
+  const { x, y, w, h } = rect;
+  const m = maskCanvas.getContext('2d').getImageData(x, y, w, h).data;
+  const f = set.ctx('flat').getImageData(x, y, w, h).data;
+  const sctx = set.ctx('shade');
+  const img = sctx.getImageData(x, y, w, h);
+  const d = img.data;
+  const [cr, cg, cb] = SF.hexToRgb(color);
+  const N = SF.NOISE_SIZE, noise = SF.washNoise;
+  for (let yy = 0; yy < h; yy++) {
+    const nrow = ((yy + y) % N) * N;
+    for (let xx = 0; xx < w; xx++) {
+      const o = (yy * w + xx) * 4;
+      const ma = m[o + 3] / 255;
+      if (ma < 0.02) continue;
+      const fa = f[o + 3] / 255;
+      if (fa === 0) continue;
+      const n = noise[nrow + ((xx + x) % N)];
+      const core = SF.smoothstep(0.04, 0.5, ma);
+      const rim = core * (1 - SF.smoothstep(0.3, 0.8, ma));
+      let a = core * (1 - texture * 0.75 * n) + edges * rim * 0.6;
+      a = SF.clamp(a * opacity, 0, 1) * fa;
+      if (a <= 0) continue;
+      const dk = 1 - 0.3 * edges * rim;
+      const sr = cr * dk, sg = cg * dk, sb = cb * dk;
+      const da = d[o + 3] / 255;
+      const oa = a + da * (1 - a);
+      d[o] = (sr * a + d[o] * da * (1 - a)) / oa;
+      d[o + 1] = (sg * a + d[o + 1] * da * (1 - a)) / oa;
+      d[o + 2] = (sb * a + d[o + 2] * da * (1 - a)) / oa;
+      d[o + 3] = oa * 255;
+    }
+  }
+  sctx.putImageData(img, x, y);
+  set.touch('shade');
+};
