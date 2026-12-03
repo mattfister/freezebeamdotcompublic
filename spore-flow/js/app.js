@@ -10,13 +10,21 @@ const el = (tag, props = {}, ...kids) => {
 };
 
 // ---------------------------------------------------------------- config
+// Poster ramps (Ink, Mist & Stone, Rust & Straw, Slate Purple, Dusty Teal, Mint & Moss) plus
+// matching ramps for the rest of the wheel, generated in OKLCH to the same light-to-dark shape.
 const PALETTE = [
   { name: 'Ink', colors: ['#1d1b22', '#2c2934', '#3b3446', '#4a3a32', '#2a3a3a'] },
   { name: 'Mist & Stone', colors: ['#f1f0e4', '#dde9df', '#c8e3dc', '#acd2cd', '#91bfbd', '#bccac2', '#9fb2ab'] },
-  { name: 'Mint & Moss', colors: ['#d2ebd2', '#addbaa', '#93d273', '#73bb5c', '#529d55', '#3c7c49', '#2d5e40'] },
-  { name: 'Dusty Teal', colors: ['#86c4b8', '#64aca4', '#4c9491', '#3c7c82', '#2e6672', '#24515d'] },
-  { name: 'Slate Purple', colors: ['#aba5bb', '#8c86a0', '#706984', '#59526b', '#473f57', '#363043'] },
+  { name: 'Bone & Umber', colors: ['#ede7dc', '#d3c9b7', '#baaa96', '#9f8d7a', '#837262', '#68584b', '#4d3f36'] },
   { name: 'Rust & Straw', colors: ['#eadb98', '#dbb662', '#ca8c4b', '#b6673d', '#9b4b31', '#7a3a2a'] },
+  { name: 'Rose & Brick', colors: ['#f2d1d4', '#eeaeb2', '#e08f91', '#c87675', '#ab625d', '#8d4f48', '#703d35'] },
+  { name: 'Mauve & Plum', colors: ['#f0d6e3', '#dcb3cb', '#c493b3', '#a77899', '#88607f', '#6a4964', '#4d334a'] },
+  { name: 'Slate Purple', colors: ['#aba5bb', '#8c86a0', '#706984', '#59526b', '#473f57', '#363043'] },
+  { name: 'Periwinkle & Indigo', colors: ['#d4d6ea', '#b4b8de', '#969ccd', '#7b82b3', '#616a95', '#495276', '#333b59'] },
+  { name: 'Sky & Cerulean', colors: ['#c9ecf5', '#9ad3e5', '#72b8d4', '#589cbc', '#4780a0', '#386583', '#2a4b66'] },
+  { name: 'Dusty Teal', colors: ['#86c4b8', '#64aca4', '#4c9491', '#3c7c82', '#2e6672', '#24515d'] },
+  { name: 'Mint & Moss', colors: ['#d2ebd2', '#addbaa', '#93d273', '#73bb5c', '#529d55', '#3c7c49', '#2d5e40'] },
+  { name: 'Olive & Sage', colors: ['#dee5cc', '#c0cba2', '#a3b07c', '#889460', '#6f794b', '#575f37', '#404625'] },
 ];
 
 const ICONS = {
