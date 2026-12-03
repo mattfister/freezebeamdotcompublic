@@ -41,13 +41,13 @@ const TOOLS = {
   fill: { name: 'Bucket Fill', key: 'g', layer: 'flat', color: 'paint',
     opts: { gap: 3, bleed: 2 }, sliders: [['gap', 'Gap close', 0, 12, 1], ['bleed', 'Bleed under ink', 0, 4, 1]] },
   flat: { name: 'Flat Brush', key: 'f', layer: 'flat', color: 'paint',
-    opts: { size: 24, lazy: 6, smooth: 0.3 }, sliders: [['size', 'Size', 1, 300, 1], ...STAB] },
+    opts: { size: 24, lazy: 6, smooth: 0.3, inside: false }, sliders: [['size', 'Size', 1, 300, 1], ...STAB] },
   wash: { name: 'Wash', key: 'w', layer: 'shade', color: 'paint',
-    opts: { size: 90, opacity: 0.5, texture: 0.6, edges: 0.5, lazy: 0, smooth: 0.4 },
+    opts: { size: 90, opacity: 0.5, texture: 0.6, edges: 0.5, lazy: 0, smooth: 0.4, inside: false },
     sliders: [['size', 'Size', 5, 500, 1], ['opacity', 'Opacity', 0.05, 1, 0.01], ['texture', 'Mottling', 0, 1, 0.01],
       ['edges', 'Dried edges', 0, 1, 0.01], ...STAB] },
   erase: { name: 'Brush Eraser', key: 'e', layer: null,
-    opts: { size: 20, lazy: 4, smooth: 0.2 }, sliders: [['size', 'Size', 1, 300, 1], ...STAB] },
+    opts: { size: 20, lazy: 4, smooth: 0.2, inside: false }, sliders: [['size', 'Size', 1, 300, 1], ...STAB] },
   strokeErase: { name: 'Stroke Eraser', key: 'r', layer: 'ink',
     opts: { size: 10 }, sliders: [['size', 'Size', 2, 80, 1]] },
   move: { name: 'Move Set', key: 'v', opts: {}, sliders: [] },
@@ -295,6 +295,18 @@ const clearLive = (rect) => {
   else c.clearRect(0, 0, S.liveCanvas.width, S.liveCanvas.height);
 };
 
+// "Inside lines": the ink-enclosed region under the stroke's start point, using
+// the bucket fill's gap/bleed. Returns {ev, reg}, null when off, or false (toasts)
+// when the stroke can't start here.
+const strokeRegion = (set, lp, opts) => {
+  if (!opts.inside) return null;
+  const { gap, bleed } = TOOLS.fill.opts;
+  const reg = SF.Paint.regionCanvas(set, lp.x, lp.y, { gap, bleed });
+  if (!reg) return false;
+  if (reg.error) { toast('Inside lines: start the stroke inside an area, not on a line'); return false; }
+  return { ev: { x: Math.floor(lp.x), y: Math.floor(lp.y), gap, bleed }, reg };
+};
+
 // Strokes that render their whole path each frame (ink, scatter, flat brush, eraser).
 const beginPathStroke = (set, p, e) => {
   const tool = S.tool;
@@ -310,6 +322,8 @@ const beginPathStroke = (set, p, e) => {
     minDist: Math.max(0.35, 0.75 / S.zoom),
   });
   const lp = toLocal(set, p);
+  const region = layer === 'ink' ? null : strokeRegion(set, lp, o);
+  if (region === false) return null;
   rec.begin(lp.x, lp.y, pressureOf(e), e.timeStamp);
   const erase = tool === 'erase';
   const op = isInk
@@ -325,6 +339,7 @@ const beginPathStroke = (set, p, e) => {
       if (isInk) SF.Ink.drawOp(c, op, final, true);
       else SF.Actions.drawRasterStroke(c, op.pts, tool === 'flat' ? S.colors.paint : '#000');
       lastRect = SF.bboxRect(SF.Ink.opBBox(op), set.doc.width, set.doc.height, 4);
+      if (region && lastRect) SF.Paint.clipToRegion(c, region.reg, lastRect);
     },
     move(p2, e2) {
       const l = toLocal(set, p2);
@@ -333,7 +348,11 @@ const beginPathStroke = (set, p, e) => {
     end() {
       rec.end();
       if (isInk || layer === 'ink') act({ t: 'ink', set: set.id, op });
-      else act({ t: 'raster', set: set.id, layer, erase, color: S.colors.paint, pts: op.pts });
+      else {
+        const ev = { t: 'raster', set: set.id, layer, erase, color: S.colors.paint, pts: op.pts };
+        if (region) ev.region = region.ev;
+        act(ev);
+      }
       clearLive(lastRect);
       S.live = null;
     },
@@ -347,11 +366,14 @@ const beginWash = (set, p, e) => {
   const o = TOOLS.wash.opts;
   const rec = new SF.StrokeRecorder({ lazy: o.lazy / S.zoom, smooth: o.smooth, size: o.size, minDist: 1 });
   const lp = toLocal(set, p);
+  const region = strokeRegion(set, lp, o);
+  if (region === false) return null;
   rec.begin(lp.x, lp.y, pressureOf(e), e.timeStamp);
   const ev = {
     t: 'wash', set: set.id, color: S.colors.paint, opacity: o.opacity, texture: o.texture, edges: o.edges,
     R: o.size / 2, stamps: [],
   };
+  if (region) ev.region = region.ev;
   const stamp = SF.Actions.washStamp(ev.R, ev.color);
   const lc = S.liveCanvas.getContext('2d');
   const isPen = e.pointerType === 'pen';
@@ -363,6 +385,14 @@ const beginWash = (set, p, e) => {
     SF.Actions.drawStamps(lc, stamp, ev.stamps, n, n + 1);
   };
   const flush = () => {
+    const from = ev.stamps.length;
+    flushStamps();
+    if (region && ev.stamps.length > from) {
+      const r = SF.Actions.stampRect(set.doc, ev.stamps.slice(from));
+      if (r) SF.Paint.clipToRegion(lc, region.reg, r);
+    }
+  };
+  const flushStamps = () => {
     const pts = rec.pts;
     if (done === 0) { put(pts[0], pts[1], rec.pressure); done = 3; }
     for (; done < pts.length; done += 3) {
@@ -587,6 +617,14 @@ window.addEventListener('keydown', (e) => {
     S.viewDirty = true;
     return;
   }
+  if (k === 'l' && 'inside' in TOOLS[S.tool].opts) {
+    const o = TOOLS[S.tool].opts;
+    o.inside = !o.inside;
+    renderToolOpts();
+    savePrefs();
+    toast(`Inside lines ${o.inside ? 'on' : 'off'}`);
+    return;
+  }
   for (const id in TOOLS) {
     if (TOOLS[id].key === k) { selectTool(id); return; }
   }
@@ -633,6 +671,12 @@ const renderToolOpts = () => {
   const t = TOOLS[S.tool];
   box.innerHTML = '';
   box.append(el('span', { className: 'tname', textContent: t.name }));
+  if ('inside' in t.opts) {
+    const input = el('input', { type: 'checkbox', checked: t.opts.inside });
+    input.onchange = () => { t.opts.inside = input.checked; input.blur(); savePrefs(); };
+    box.append(el('label', { className: 'check', title: 'Keep the stroke inside the ink-enclosed area it starts in, like a bucket fill (L)' },
+      input, 'Inside lines'));
+  }
   for (const [key, label, min, max, step] of t.sliders) {
     const input = el('input', { type: 'range', min, max, step, value: t.opts[key] });
     const out = el('output', { textContent: fmt(t.opts[key], step) });

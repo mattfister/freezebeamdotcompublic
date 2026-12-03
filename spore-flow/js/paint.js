@@ -78,11 +78,11 @@ SF.Paint.stampImage = (ctx, img, rect) => {
   ctx.restore();
 };
 
-// Fill the region enclosed by the set's ink, onto its flat layer.
+// The region enclosed by the set's ink around (x, y), as a 0/1 mask + rect.
 // gap:   lines are dilated by this many px first so small breaks don't leak.
-// bleed: extra px the fill extends under the ink to kill anti-alias halos.
-// Returns the changed rect {x,y,w,h} (call before writing for undo) or null.
-SF.Paint.bucketFill = (set, x, y, { gap = 2, bleed = 1, color, threshold = 90, beforeWrite }) => {
+// bleed: extra px the region extends under the ink to kill anti-alias halos.
+// Returns {mask, rect}, {error} if (x, y) is on a line, or null if off-canvas.
+SF.Paint.region = (set, x, y, { gap = 2, bleed = 1, threshold = 90 }) => {
   const W = set.doc.width, H = set.doc.height;
   const sx = Math.floor(x), sy = Math.floor(y);
   if (sx < 0 || sy < 0 || sx >= W || sy >= H) return null;
@@ -93,10 +93,9 @@ SF.Paint.bucketFill = (set, x, y, { gap = 2, bleed = 1, color, threshold = 90, b
   const walls = SF.Paint.dilate(wall, W, H, gap);
   if (walls[sy * W + sx]) {
     // Clicked in the closed-off margin near a line: flood with no dilation instead.
-    return SF.Paint.bucketFill(set, x, y, { gap: 0, bleed, color, threshold, beforeWrite });
+    return SF.Paint.region(set, x, y, { gap: 0, bleed, threshold });
   }
-  const res = SF.Paint.flood(walls, W, H, sx, sy);
-  const { mask, bbox } = res;
+  const { mask, bbox } = SF.Paint.flood(walls, W, H, sx, sy);
   // Regrow by gap + bleed into the line margin / under the ink.
   const grow = gap + bleed;
   let bx0 = bbox.x0, by0 = bbox.y0, bx1 = bbox.x1, by1 = bbox.y1;
@@ -115,7 +114,51 @@ SF.Paint.bucketFill = (set, x, y, { gap = 2, bleed = 1, color, threshold = 90, b
     if (!add.length) break;
     for (const i of add) mask[i] = 1;
   }
-  const rect = { x: bx0, y: by0, w: bx1 - bx0 + 1, h: by1 - by0 + 1 };
+  return { mask, rect: { x: bx0, y: by0, w: bx1 - bx0 + 1, h: by1 - by0 + 1 } };
+};
+
+// Region as an opaque-where-inside canvas (doc-sized), for clipping strokes
+// with destination-in. The last result is reused while the set's ink is
+// unchanged and the new point falls inside it, so a stroke's live preview and
+// its committed event share one flood.
+let regionCache = null;
+SF.Paint.regionCanvas = (set, x, y, { gap, bleed }) => {
+  const W = set.doc.width;
+  const c = regionCache;
+  if (c && c.set === set && c.inkVersion === set.layers.ink.version && c.gap === gap && c.bleed === bleed &&
+      c.mask[Math.floor(y) * W + Math.floor(x)]) return c.res;
+  const reg = SF.Paint.region(set, x, y, { gap, bleed });
+  if (!reg || reg.error) return reg;
+  const { mask, rect } = reg;
+  const img = new ImageData(rect.w, rect.h);
+  for (let yy = 0; yy < rect.h; yy++) {
+    for (let xx = 0; xx < rect.w; xx++) {
+      if (mask[(yy + rect.y) * W + xx + rect.x]) img.data[(yy * rect.w + xx) * 4 + 3] = 255;
+    }
+  }
+  const canvas = SF.makeCanvas(set.doc.width, set.doc.height);
+  canvas.getContext('2d').putImageData(img, rect.x, rect.y);
+  const res = { canvas, rect };
+  regionCache = { set, inkVersion: set.layers.ink.version, gap, bleed, mask, res };
+  return res;
+};
+
+// Keep only the part of `ctx`'s content inside the region (within `rect`).
+SF.Paint.clipToRegion = (ctx, region, rect) => {
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.globalAlpha = 1;
+  ctx.drawImage(region.canvas, rect.x, rect.y, rect.w, rect.h, rect.x, rect.y, rect.w, rect.h);
+  ctx.restore();
+};
+
+// Fill the region enclosed by the set's ink, onto its flat layer.
+// Returns the changed rect {x,y,w,h} (call before writing for undo), {error}, or null.
+SF.Paint.bucketFill = (set, x, y, { gap = 2, bleed = 1, color, threshold = 90, beforeWrite }) => {
+  const W = set.doc.width;
+  const reg = SF.Paint.region(set, x, y, { gap, bleed, threshold });
+  if (!reg || reg.error) return reg;
+  const { mask, rect } = reg;
   if (beforeWrite) beforeWrite(rect);
   const img = new ImageData(rect.w, rect.h);
   const d = img.data;

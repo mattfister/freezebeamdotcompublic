@@ -89,6 +89,7 @@ class Player {
           draw(sub);
           rect = SF.Actions.rasterRect(doc, sub);
           if (rect) { rect.x -= 40; rect.y -= 40; rect.w += 80; rect.h += 80; } // scatter marks reach further
+          if (rect) SF.Actions.clipRegion(set, lc, ev, rect);
         },
         finish: () => { clear(); this.apply(ev); },
       };
@@ -109,6 +110,10 @@ class Player {
           update: (f) => {
             const k = Math.ceil(f * n);
             SF.Actions.drawStamps(lc, stamp, ev.stamps, drawn, k);
+            if (k > drawn) {
+              const r = SF.Actions.stampRect(doc, ev.stamps.slice(drawn * 3, k * 3));
+              if (r) SF.Actions.clipRegion(set, lc, ev, r);
+            }
             drawn = Math.max(drawn, k);
           },
           finish: () => {

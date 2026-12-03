@@ -4,8 +4,10 @@
 //
 // Event shapes (set = LayerSet id):
 //   {t:'ink', set, op}                         fineliner / scatter / ink brush-erase
-//   {t:'raster', set, layer, erase, color, pts} flat brush / eraser on flat or shade
-//   {t:'wash', set, color, opacity, texture, edges, R, stamps:[x,y,size,...]}
+//   {t:'raster', set, layer, erase, color, pts, region?} flat brush / eraser on flat or shade
+//   {t:'wash', set, color, opacity, texture, edges, R, stamps:[x,y,size,...], region?}
+//     region = {x, y, gap, bleed}: "Inside lines" — clip the stroke to the ink-enclosed
+//     region around (x, y), found exactly like a bucket fill.
 //   {t:'fill', set, x, y, gap, bleed, color}
 //   {t:'strokeErase', set, removed:[opIndex,...]}
 //   {t:'clear', set, layer}
@@ -24,6 +26,15 @@ SF.Actions.drawRasterStroke = (ctx, pts, color) => {
   ctx.fillStyle = ctx.strokeStyle = color;
   SF.Ink.drawVarLine(ctx, SF.Ink.smooth(pts), 0, 0);
   ctx.restore();
+};
+
+// Clip a stroke drawn in `ctx` (within `rect`) to the event's region, if any.
+SF.Actions.clipRegion = (set, ctx, ev, rect) => {
+  if (!ev.region) return;
+  const r = ev.region;
+  const reg = SF.Paint.regionCanvas(set, r.x, r.y, { gap: r.gap, bleed: r.bleed });
+  if (reg && !reg.error) SF.Paint.clipToRegion(ctx, reg, rect);
+  else ctx.clearRect(rect.x, rect.y, rect.w, rect.h); // start point is now on a line: paint nothing
 };
 
 SF.Actions.rasterRect = (doc, pts) => SF.bboxRect(SF.Ink.opBBox({ pts }), doc.width, doc.height, 4);
@@ -98,6 +109,7 @@ SF.Actions.apply = (doc, history, ev) => {
       const tc = doc.scratchA.getContext('2d');
       tc.clearRect(rect.x, rect.y, rect.w, rect.h);
       SF.Actions.drawRasterStroke(tc, ev.pts, ev.erase ? '#000' : ev.color);
+      SF.Actions.clipRegion(set, tc, ev, rect);
       const patch = SF.rasterPatch(set, ev.layer, rect);
       const c = set.ctx(ev.layer);
       c.globalCompositeOperation = ev.erase ? 'destination-out' : 'source-over';
@@ -113,6 +125,7 @@ SF.Actions.apply = (doc, history, ev) => {
       const tc = doc.scratchA.getContext('2d');
       tc.clearRect(rect.x, rect.y, rect.w, rect.h);
       SF.Actions.drawStamps(tc, SF.Actions.washStamp(ev.R, ev.color), ev.stamps, 0, ev.stamps.length / 3);
+      SF.Actions.clipRegion(set, tc, ev, rect);
       const patch = SF.rasterPatch(set, 'shade', rect);
       SF.Paint.commitWash(set, doc.scratchA, rect, ev);
       history.push(patch.finish());

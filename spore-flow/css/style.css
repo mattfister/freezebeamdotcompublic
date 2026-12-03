@@ -53,6 +53,7 @@ input[type=color] { width: 28px; height: 22px; padding: 0; border: 1px solid var
 }
 .opts .tname { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .opts label { display: flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+.opts label.check:has(input:checked) { color: var(--accent); }
 .opts input[type=range] { width: 90px; }
 .opts output { color: var(--text); min-width: 28px; font-variant-numeric: tabular-nums; }
 
