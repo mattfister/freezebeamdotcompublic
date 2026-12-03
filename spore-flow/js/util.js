@@ -31,6 +31,19 @@ SF.hexToRgb = (h) => {
 SF.rgbToHex = (r, g, b) =>
   '#' + [r, g, b].map((v) => SF.clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
 
+// Canvas anti-fingerprinting (some browsers / extensions) can inject noise into
+// a canvas *in place* whenever it is read with getImageData / toDataURL / toBlob.
+// Never read a live layer directly: copy it to a throwaway canvas and read that.
+SF.copyCanvas = (src, x = 0, y = 0, w = src.width, h = src.height) => {
+  const c = SF.makeCanvas(w, h);
+  c.getContext('2d', { willReadFrequently: true }).drawImage(src, x, y, w, h, 0, 0, w, h);
+  return c;
+};
+SF.readPixels = (src, x, y, w, h) => {
+  const c = SF.copyCanvas(src, x, y, w, h);
+  return c.getContext('2d').getImageData(0, 0, c.width, c.height);
+};
+
 SF.makeCanvas = (w, h) => {
   const c = document.createElement('canvas');
   c.width = w;
@@ -137,7 +150,7 @@ SF.download = (blob, name) => {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
-SF.canvasToBlob = (c) => new Promise((res) => c.toBlob(res, 'image/png'));
+SF.canvasToBlob = (c) => new Promise((res) => SF.copyCanvas(c).toBlob(res, 'image/png'));
 SF.canvasToBytes = async (c) => new Uint8Array(await (await SF.canvasToBlob(c)).arrayBuffer());
 SF.safeName = (s) => (s || 'untitled').replace(/[^a-z0-9_\- ]/gi, '').trim().replace(/\s+/g, '_') || 'untitled';
 
@@ -208,7 +221,7 @@ SF.makeZip = (files) => {
 // Alpha bounding box of a canvas, or null if fully transparent.
 SF.alphaBounds = (c) => {
   const { width: W, height: H } = c;
-  const d = c.getContext('2d').getImageData(0, 0, W, H).data;
+  const d = SF.readPixels(c).data;
   let x0 = W, y0 = H, x1 = -1, y1 = -1;
   for (let y = 0; y < H; y++) {
     const row = y * W * 4;

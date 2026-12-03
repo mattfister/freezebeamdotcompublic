@@ -458,7 +458,7 @@ const pickColor = (p, target) => {
   const d = S.doc;
   const x = Math.floor(p.x), y = Math.floor(p.y);
   if (x < 0 || y < 0 || x >= d.width || y >= d.height) return;
-  const px = d.scene.getContext('2d').getImageData(x, y, 1, 1).data;
+  const px = SF.readPixels(d.scene, x, y, 1, 1).data;
   if (px[3] === 0) return;
   setColor(SF.rgbToHex(px[0], px[1], px[2]), target);
 };

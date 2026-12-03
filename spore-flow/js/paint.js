@@ -62,6 +62,22 @@ SF.Paint.flood = (walls, W, H, sx, sy) => {
   return { mask, bbox: { x0, y0, x1, y1 } };
 };
 
+// Draw an ImageData over a layer (source-over) without a read-modify-write of
+// the layer, so untouched pixels in the rect stay bit-exact (see SF.copyCanvas).
+let stampCanvas = null;
+SF.Paint.stampImage = (ctx, img, rect) => {
+  if (!stampCanvas || stampCanvas.width < rect.w || stampCanvas.height < rect.h) {
+    stampCanvas = SF.makeCanvas(Math.max(rect.w, stampCanvas ? stampCanvas.width : 0), Math.max(rect.h, stampCanvas ? stampCanvas.height : 0));
+  }
+  const sc = stampCanvas.getContext('2d');
+  sc.putImageData(img, 0, 0);
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.drawImage(stampCanvas, 0, 0, rect.w, rect.h, rect.x, rect.y, rect.w, rect.h);
+  ctx.restore();
+};
+
 // Fill the region enclosed by the set's ink, onto its flat layer.
 // gap:   lines are dilated by this many px first so small breaks don't leak.
 // bleed: extra px the fill extends under the ink to kill anti-alias halos.
@@ -70,7 +86,7 @@ SF.Paint.bucketFill = (set, x, y, { gap = 2, bleed = 1, color, threshold = 90, b
   const W = set.doc.width, H = set.doc.height;
   const sx = Math.floor(x), sy = Math.floor(y);
   if (sx < 0 || sy < 0 || sx >= W || sy >= H) return null;
-  const ink = set.ctx('ink').getImageData(0, 0, W, H).data;
+  const ink = SF.readPixels(set.layers.ink.canvas).data;
   const wall = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) wall[i] = ink[i * 4 + 3] > threshold ? 1 : 0;
   if (wall[sy * W + sx]) return { error: 'Clicked on an ink line' };
@@ -101,8 +117,7 @@ SF.Paint.bucketFill = (set, x, y, { gap = 2, bleed = 1, color, threshold = 90, b
   }
   const rect = { x: bx0, y: by0, w: bx1 - bx0 + 1, h: by1 - by0 + 1 };
   if (beforeWrite) beforeWrite(rect);
-  const fctx = set.ctx('flat');
-  const img = fctx.getImageData(rect.x, rect.y, rect.w, rect.h);
+  const img = new ImageData(rect.w, rect.h);
   const d = img.data;
   const [r, g, b] = SF.hexToRgb(color);
   for (let yy = 0; yy < rect.h; yy++) {
@@ -112,7 +127,7 @@ SF.Paint.bucketFill = (set, x, y, { gap = 2, bleed = 1, color, threshold = 90, b
       d[o] = r; d[o + 1] = g; d[o + 2] = b; d[o + 3] = 255;
     }
   }
-  fctx.putImageData(img, rect.x, rect.y);
+  SF.Paint.stampImage(set.ctx('flat'), img, rect);
   set.touch('flat');
   return rect;
 };
@@ -121,10 +136,9 @@ SF.Paint.bucketFill = (set, x, y, { gap = 2, bleed = 1, color, threshold = 90, b
 // pigment mottling from procedural noise, darker dried edges, clipped to flat.
 SF.Paint.commitWash = (set, maskCanvas, rect, { color, opacity, texture, edges }) => {
   const { x, y, w, h } = rect;
-  const m = maskCanvas.getContext('2d').getImageData(x, y, w, h).data;
-  const f = set.ctx('flat').getImageData(x, y, w, h).data;
-  const sctx = set.ctx('shade');
-  const img = sctx.getImageData(x, y, w, h);
+  const m = SF.readPixels(maskCanvas, x, y, w, h).data;
+  const f = SF.readPixels(set.layers.flat.canvas, x, y, w, h).data;
+  const img = new ImageData(w, h);
   const d = img.data;
   const [cr, cg, cb] = SF.hexToRgb(color);
   const N = SF.NOISE_SIZE, noise = SF.washNoise;
@@ -134,7 +148,7 @@ SF.Paint.commitWash = (set, maskCanvas, rect, { color, opacity, texture, edges }
       const o = (yy * w + xx) * 4;
       const ma = m[o + 3] / 255;
       if (ma < 0.02) continue;
-      const fa = f[o + 3] / 255;
+      const fa = f[o + 3] < 8 ? 0 : f[o + 3] / 255;
       if (fa === 0) continue;
       const n = noise[nrow + ((xx + x) % N)];
       const core = SF.smoothstep(0.04, 0.5, ma);
@@ -143,15 +157,10 @@ SF.Paint.commitWash = (set, maskCanvas, rect, { color, opacity, texture, edges }
       a = SF.clamp(a * opacity, 0, 1) * fa;
       if (a <= 0) continue;
       const dk = 1 - 0.3 * edges * rim;
-      const sr = cr * dk, sg = cg * dk, sb = cb * dk;
-      const da = d[o + 3] / 255;
-      const oa = a + da * (1 - a);
-      d[o] = (sr * a + d[o] * da * (1 - a)) / oa;
-      d[o + 1] = (sg * a + d[o + 1] * da * (1 - a)) / oa;
-      d[o + 2] = (sb * a + d[o + 2] * da * (1 - a)) / oa;
-      d[o + 3] = oa * 255;
+      d[o] = cr * dk; d[o + 1] = cg * dk; d[o + 2] = cb * dk;
+      d[o + 3] = a * 255;
     }
   }
-  sctx.putImageData(img, x, y);
+  SF.Paint.stampImage(set.ctx('shade'), img, rect);
   set.touch('shade');
 };

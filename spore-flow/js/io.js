@@ -6,7 +6,7 @@ SF.IO = {};
 const layerDataURL = (L) => {
   if (L.version === 0) return null;
   if (L._cacheVersion !== L.version) {
-    L._cacheURL = L.canvas.toDataURL('image/png');
+    L._cacheURL = SF.copyCanvas(L.canvas).toDataURL('image/png');
     L._cacheVersion = L.version;
   }
   return L._cacheURL;

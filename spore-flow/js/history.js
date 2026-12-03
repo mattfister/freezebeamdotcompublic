@@ -31,16 +31,28 @@ SF.History = class {
 };
 
 // Snapshot a rect of a raster layer; call `.finish()` after modifying it.
+// Copies via drawImage rather than getImageData (see SF.copyCanvas).
 SF.rasterPatch = (set, key, rect) => {
   const ctx = set.ctx(key);
-  const before = ctx.getImageData(rect.x, rect.y, rect.w, rect.h);
+  const grab = () => {
+    const c = SF.makeCanvas(rect.w, rect.h);
+    c.getContext('2d').drawImage(ctx.canvas, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+    return c;
+  };
+  const restore = (c) => {
+    ctx.save();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.clearRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.drawImage(c, rect.x, rect.y);
+    ctx.restore();
+    set.touch(key);
+  };
+  const before = grab();
   return {
     finish() {
-      const after = ctx.getImageData(rect.x, rect.y, rect.w, rect.h);
-      return {
-        undo() { ctx.putImageData(before, rect.x, rect.y); set.touch(key); },
-        redo() { ctx.putImageData(after, rect.x, rect.y); set.touch(key); },
-      };
+      const after = grab();
+      return { undo() { restore(before); }, redo() { restore(after); } };
     },
   };
 };
