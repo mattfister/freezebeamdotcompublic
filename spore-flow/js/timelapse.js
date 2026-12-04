@@ -149,7 +149,8 @@ class Player {
             lc.beginPath();
             lc.arc(ev.x, ev.y, maxR * SF.smoothstep(0, 1, f), 0, Math.PI * 2);
             lc.clip();
-            lc.drawImage(filled, 0, 0);
+            // Only the filled rect: the circle reaches past it, and `clear` only clears the rect.
+            lc.drawImage(filled, rect.x, rect.y, rect.w, rect.h, rect.x, rect.y, rect.w, rect.h);
             lc.restore();
           },
           finish: () => {
