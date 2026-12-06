@@ -35,6 +35,7 @@ const ICONS = {
   wash: '<path d="M12 3c3 4.5 6 8 6 11a6 6 0 0 1-12 0c0-3 3-6.5 6-11z"/><path d="M9 15a3 3 0 0 0 3 3"/>',
   erase: '<path d="M8 20h12"/><path d="M4 15l9-9 6 6-8 8H8z"/><path d="M9 10l6 6"/>',
   strokeErase: '<path d="M4 18c4-8 8-10 16-12"/><path d="M14 14l5 5M19 14l-5 5"/>',
+  transform: '<path d="M5 9v10h10"/><path d="M5 9h4M15 19v-4"/><rect x="3.5" y="7.5" width="3" height="3"/><rect x="13.5" y="17.5" width="3" height="3"/><path d="M12 4a8 8 0 0 1 8 8"/><path d="M20 8v4h-4"/>',
   move: '<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>',
   pick: '<path d="M14 6l4 4"/><path d="M16 4a2.1 2.1 0 0 1 3 3l-2 2-3-3z"/><path d="M14 8l-9 9-1 3 3-1 9-9"/>',
 };
@@ -59,9 +60,10 @@ const TOOLS = {
   strokeErase: { name: 'Stroke Eraser', key: 'r', layer: 'ink',
     opts: { size: 10 }, sliders: [['size', 'Size', 2, 80, 1]] },
   move: { name: 'Move Set', key: 'v', opts: {}, sliders: [] },
+  transform: { name: 'Transform', key: 't', opts: { scope: 'set' }, sliders: [] },
   pick: { name: 'Eyedropper', key: 'i', opts: {}, sliders: [] },
 };
-const TOOL_GROUPS = [['fine', 'scatter', 'strokeErase'], ['fill', 'flat', 'wash'], ['erase', 'move', 'pick']];
+const TOOL_GROUPS = [['fine', 'scatter', 'strokeErase'], ['fill', 'flat', 'wash'], ['erase', 'move', 'transform', 'pick']];
 
 // ---------------------------------------------------------------- state
 const prefs = (() => { try { return JSON.parse(localStorage.getItem('sporeflow.prefs')) || {}; } catch { return {}; } })();
@@ -89,6 +91,8 @@ const S = {
   lastEnd: null,          // where the last brush stroke ended {set, x, y} (set-local), for Shift+click lines
   action: null,           // current drag action
   live: null,             // in-progress stroke {set, layer, canvas, erase, alpha}
+  xf: null,               // pending transform (Transform tool), previewed on the layers
+  xfStale: true,          // rebuild the transform box from the set's content
   liveCanvas: null,
   viewDirty: true,
   lastAutosave: 0,
@@ -110,8 +114,10 @@ const toast = (msg) => {
 // ---------------------------------------------------------------- document
 // Apply an edit and record it in the timelapse log.
 const act = (ev) => {
+  if (S.xf) settleXf(); // any other edit applies a pending transform first
   const res = SF.Actions.apply(S.doc, S.history, ev);
   if (res && !res.error) S.log.events.push(ev);
+  S.xfStale = true;
   return res;
 };
 
@@ -120,6 +126,8 @@ const setDocument = (doc, timelapse = null) => {
   S.liveCanvas = SF.makeCanvas(doc.width, doc.height);
   S.activeSet = doc.sets[doc.sets.length - 1] || null;
   S.history.clear();
+  S.xf = null;
+  S.xfStale = true;
   if (timelapse && timelapse.base) {
     S.log = timelapse;
     S.log.events.push({ t: 'session' });
@@ -210,6 +218,7 @@ const drawView = () => {
     vctx.strokeRect(S.panX + s.ox * S.zoom + 0.5, S.panY + s.oy * S.zoom + 0.5, w, h);
     vctx.restore();
   }
+  if (S.tool === 'transform' && S.xf) drawXf();
   drawCursor();
 };
 
@@ -269,6 +278,7 @@ const drawCursor = () => {
 const frame = () => {
   const d = S.doc;
   if (S.action?.redrawLive) { S.action.redrawLive(); S.action.redrawLive = null; }
+  if (S.tool === 'transform' && !S.action) ensureXf();
   if (d.sceneDirty || S.live) {
     d.composeScene(S.live);
     S.viewDirty = true;
@@ -280,7 +290,7 @@ const frame = () => {
 
 const maybeAutosave = () => {
   const now = performance.now();
-  if (S.action || now - S.lastAutosave < 15000) return;
+  if (S.action || S.xf?.previewed || now - S.lastAutosave < 15000) return;
   S.lastAutosave = now;
   if (S.doc.version === S.savedVersion) return;
   const v = S.doc.version;
@@ -294,7 +304,10 @@ const updateStatus = (docPt) => {
   const parts = [`${Math.round(S.zoom * 100)}%`, `${d.width}×${d.height}`];
   if (docPt) parts.push(`${Math.round(docPt.x)}, ${Math.round(docPt.y)}`);
   if (set) parts.push(`${set.name} › ${SF.LAYER_INFO[S.activeLayer].label}`);
-  parts.push('Space+drag pan · wheel zoom · 0 fit · [ ] size · right-click pick · Shift straight line');
+  if (S.tool === 'transform') {
+    if (S.xf) parts.push(xfSummary(S.xf));
+    parts.push('Drag inside to move · handles scale (Shift keep ratio, Alt from center) · drag outside to rotate (Shift 15°) · Enter apply · Esc cancel');
+  } else parts.push('Space+drag pan · wheel zoom · 0 fit · [ ] size · right-click pick · Shift straight line');
   $('#status').textContent = parts.join('   ·   ');
 };
 
@@ -562,6 +575,248 @@ const pickColor = (p, target) => {
   setColor(SF.rgbToHex(px[0], px[1], px[2]), target);
 };
 
+// ---------------------------------------------------------------- transform tool
+// Rotate / scale / flip the active set (or just its selected layer). The pending
+// transform is previewed on the layers from snapshots and logged as one 'transform'
+// event when applied, so adjusting it back and forth never resamples twice.
+// Ink points are mapped and keep their widths; Flat and Wash are resampled.
+const XF_ID = [1, 0, 0, 1, 0, 0];
+const xfLayers = () => (TOOLS.transform.opts.scope === 'layer' ? [S.activeLayer] : SF.LAYER_KEYS.slice());
+
+// Set-local matrix: scale (sx, sy), then rotate, about the box center, then translate.
+const xfMatrix = (x) => {
+  const cs = Math.cos(x.rot), sn = Math.sin(x.rot);
+  const m = [cs * x.sx, sn * x.sx, -sn * x.sy, cs * x.sy, 0, 0];
+  m[4] = x.cx + x.tx - (m[0] * x.cx + m[2] * x.cy);
+  m[5] = x.cy + x.ty - (m[1] * x.cx + m[3] * x.cy);
+  // Snap flips and quarter turns to whole pixels so they stay lossless.
+  const r = m.slice(0, 4).map((v) => (Math.abs(v) < 1e-9 ? 0 : Math.abs(Math.abs(v) - 1) < 1e-9 ? Math.sign(v) : v));
+  if (r.every((v) => v === 0 || Math.abs(v) === 1)) return [...r, Math.round(m[4]), Math.round(m[5])];
+  return m;
+};
+const xfIsIdentity = (m) => m.every((v, i) => v === XF_ID[i]);
+const xfApplyPt = (m, px, py) => ({ x: m[0] * px + m[2] * py + m[4], y: m[1] * px + m[3] * py + m[5] });
+const xfInvertPt = (m, px, py) => {
+  const det = m[0] * m[3] - m[1] * m[2];
+  const x = px - m[4], y = py - m[5];
+  return { x: (m[3] * x - m[2] * y) / det, y: (m[0] * y - m[1] * x) / det };
+};
+
+const xfSummary = (x) => {
+  let deg = Math.round((x.rot * 180) / Math.PI) % 360;
+  if (deg > 180) deg -= 360;
+  if (deg <= -180) deg += 360;
+  return `rotate ${deg}° · scale ${Math.round(x.sx * 100)}% × ${Math.round(x.sy * 100)}%`;
+};
+
+const buildXf = () => {
+  S.xf = null;
+  const set = S.activeSet;
+  if (!set || !set.visible) return;
+  const layers = xfLayers();
+  const b = SF.bboxEmpty();
+  for (const key of layers) {
+    if (key === 'ink') {
+      for (const op of set.inkOps) {
+        if (op.type !== 'ink') continue;
+        for (let i = 0; i < op.pts.length; i += 3) SF.bboxAdd(b, op.pts[i], op.pts[i + 1], op.pts[i + 2] / 2);
+      }
+    } else {
+      const r = SF.alphaBounds(set.layers[key].canvas);
+      if (r) { SF.bboxAdd(b, r.x, r.y); SF.bboxAdd(b, r.x + r.w, r.y + r.h); }
+    }
+  }
+  if (b.x0 > b.x1) return;
+  const orig = { ink: set.inkOps.slice(), canvases: {} };
+  for (const key of layers) {
+    if (key === 'ink') continue;
+    const c = SF.makeCanvas(S.doc.width, S.doc.height);
+    c.getContext('2d').drawImage(set.layers[key].canvas, 0, 0);
+    orig.canvases[key] = c;
+  }
+  S.xf = {
+    set, layers, orig, previewed: false,
+    cx: (b.x0 + b.x1) / 2, cy: (b.y0 + b.y1) / 2,
+    hw: Math.max(0.5, (b.x1 - b.x0) / 2), hh: Math.max(0.5, (b.y1 - b.y0) / 2),
+    sx: 1, sy: 1, rot: 0, tx: 0, ty: 0,
+  };
+};
+const ensureXf = () => {
+  if (!S.xfStale) return S.xf;
+  S.xfStale = false;
+  if (!S.xf) buildXf();
+  S.viewDirty = true;
+  updateStatus();
+  return S.xf;
+};
+
+// Draw the layers through the current matrix, from the snapshots.
+const previewXf = () => {
+  const x = S.xf;
+  if (!x) return;
+  const m = xfMatrix(x), set = x.set;
+  for (const key of x.layers) {
+    if (key === 'ink') {
+      set.inkOps = x.orig.ink.map((op) => SF.Ink.transformOp(op, m));
+      set.renderInk();
+    } else {
+      SF.Actions.drawTransformed(set.layers[key].canvas, x.orig.canvases[key], m);
+      set.touch(key);
+    }
+  }
+  x.previewed = true;
+  S.viewDirty = true;
+  updateStatus();
+};
+
+// Put the layers back as they were, then (if `apply`) log the transform.
+const settleXf = (apply = true) => {
+  const x = S.xf;
+  if (!x) return;
+  S.xf = null;
+  S.xfStale = true;
+  S.viewDirty = true;
+  if (x.previewed) {
+    for (const key of x.layers) {
+      if (key === 'ink') { x.set.inkOps = x.orig.ink.slice(); x.set.renderInk(); }
+      else { SF.Actions.drawTransformed(x.set.layers[key].canvas, x.orig.canvases[key], XF_ID); x.set.touch(key); }
+    }
+  }
+  const m = xfMatrix(x);
+  if (apply && !xfIsIdentity(m) && S.doc.sets.includes(x.set)) {
+    act({ t: 'transform', set: x.set.id, layers: x.layers, m });
+    if (S.lastEnd?.set === x.set) S.lastEnd = null;
+  }
+  updateStatus();
+};
+const xfPending = () => !!S.xf && !xfIsIdentity(xfMatrix(S.xf));
+
+// Button actions on the pending transform.
+const xfEdit = (fn) => {
+  const x = ensureXf();
+  if (!x) { toast('Nothing to transform here'); return; }
+  fn(x);
+  previewXf();
+};
+
+const XF_HANDLES = [[-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0]];
+const xfGeom = (x) => {
+  const m = xfMatrix(x);
+  const ox = Math.round(x.set.ox), oy = Math.round(x.set.oy);
+  const at = (u, v) => {
+    const p = xfApplyPt(m, x.cx + u * x.hw, x.cy + v * x.hh);
+    return { x: (p.x + ox) * S.zoom + S.panX, y: (p.y + oy) * S.zoom + S.panY };
+  };
+  const c = at(0, 0), top = at(0, -1);
+  let dx = top.x - c.x, dy = top.y - c.y;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) { dx = 0; dy = -1; } else { dx /= len; dy /= len; }
+  return {
+    m, c, top,
+    corners: [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)],
+    handles: XF_HANDLES.map(([u, v]) => ({ u, v, ...at(u, v) })),
+    rot: { x: top.x + dx * 26, y: top.y + dy * 26 },
+  };
+};
+
+const xfHit = (x, sp) => {
+  const g = xfGeom(x);
+  if (Math.hypot(sp.x - g.rot.x, sp.y - g.rot.y) <= 9) return { type: 'rotate' };
+  for (const h of g.handles) if (Math.hypot(sp.x - h.x, sp.y - h.y) <= 8) return { type: 'scale', u: h.u, v: h.v, h, c: g.c };
+  const d = toDoc(sp.x, sp.y);
+  const l = xfInvertPt(g.m, d.x - Math.round(x.set.ox), d.y - Math.round(x.set.oy));
+  if (Math.abs(l.x - x.cx) <= x.hw && Math.abs(l.y - x.cy) <= x.hh) return { type: 'move' };
+  return { type: 'rotate' };
+};
+
+const XF_RESIZE = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize'];
+const xfCursor = (hit) => {
+  if (hit.type === 'move') return 'move';
+  if (hit.type === 'rotate') return 'crosshair';
+  const a = Math.atan2(hit.h.y - hit.c.y, hit.h.x - hit.c.x);
+  return XF_RESIZE[((Math.round(a / (Math.PI / 4)) % 4) + 4) % 4];
+};
+
+const drawXf = () => {
+  const g = xfGeom(S.xf);
+  vctx.save();
+  vctx.lineWidth = 1;
+  vctx.strokeStyle = 'rgba(127,192,180,.95)';
+  vctx.setLineDash([6, 4]);
+  vctx.beginPath();
+  g.corners.forEach((p, i) => (i ? vctx.lineTo(p.x, p.y) : vctx.moveTo(p.x, p.y)));
+  vctx.closePath();
+  vctx.stroke();
+  vctx.setLineDash([]);
+  vctx.beginPath();
+  vctx.moveTo(g.top.x, g.top.y);
+  vctx.lineTo(g.rot.x, g.rot.y);
+  vctx.stroke();
+  vctx.fillStyle = '#fff';
+  vctx.strokeStyle = 'rgba(0,0,0,.7)';
+  for (const h of g.handles) {
+    vctx.fillRect(h.x - 4, h.y - 4, 8, 8);
+    vctx.strokeRect(h.x - 4.5, h.y - 4.5, 9, 9);
+  }
+  vctx.beginPath();
+  vctx.arc(g.rot.x, g.rot.y, 5, 0, Math.PI * 2);
+  vctx.fill();
+  vctx.stroke();
+  vctx.restore();
+};
+
+const beginXf = (sp, p) => {
+  const x = ensureXf();
+  if (!x) { toast('Nothing to transform here'); return null; }
+  const hit = xfHit(x, sp);
+  const x0 = { sx: x.sx, sy: x.sy, rot: x.rot, tx: x.tx, ty: x.ty };
+  const ox = Math.round(x.set.ox), oy = Math.round(x.set.oy);
+  const C0 = { x: x.cx + x0.tx + ox, y: x.cy + x0.ty + oy }; // box center, doc coords
+  const cs = Math.cos(x0.rot), sn = Math.sin(x0.rot);
+  const a = {
+    type: 'transform', set: x.set,
+    move(p2, e2) {
+      if (hit.type === 'move') {
+        let dx = p2.x - p.x, dy = p2.y - p.y;
+        if (e2.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+        x.tx = x0.tx + dx;
+        x.ty = x0.ty + dy;
+      } else if (hit.type === 'rotate') {
+        let r = x0.rot + Math.atan2(p2.y - C0.y, p2.x - C0.x) - Math.atan2(p.y - C0.y, p.x - C0.x);
+        if (e2.shiftKey) r = Math.round(r / (Math.PI / 12)) * (Math.PI / 12);
+        x.rot = r;
+      } else {
+        // Scale so the dragged handle follows the pointer while the anchor (the
+        // opposite handle, or the center with Alt) stays put. (ax, ay) and (dX, dY)
+        // are box-space offsets from the center.
+        const { u, v } = hit;
+        const ax = e2.altKey ? 0 : -u * x.hw, ay = e2.altKey ? 0 : -v * x.hh;
+        const dX = u * x.hw - ax, dY = v * x.hh - ay;
+        const Ax = C0.x + cs * x0.sx * ax - sn * x0.sy * ay, Ay = C0.y + sn * x0.sx * ax + cs * x0.sy * ay;
+        // pointer relative to the anchor, in the box's rotated frame
+        const qx = p2.x - Ax, qy = p2.y - Ay;
+        const wx = cs * qx + sn * qy, wy = -sn * qx + cs * qy;
+        let sx = u ? wx / dX : x0.sx, sy = v ? wy / dY : x0.sy;
+        if (e2.shiftKey) {
+          const bx = x0.sx * dX, by = x0.sy * dY;
+          const k = (wx * bx + wy * by) / (bx * bx + by * by);
+          sx = x0.sx * k;
+          sy = x0.sy * k;
+        }
+        const minS = (s) => (Math.abs(s) < 0.01 ? (s < 0 ? -0.01 : 0.01) : s);
+        x.sx = minS(sx);
+        x.sy = minS(sy);
+        // keep the anchor fixed: center = anchor - R·S·a
+        x.tx = Ax - (cs * x.sx * ax - sn * x.sy * ay) - x.cx - ox;
+        x.ty = Ay - (sn * x.sx * ax + cs * x.sy * ay) - x.cy - oy;
+      }
+      a.redrawLive = previewXf;
+    },
+    end() {},
+  };
+  return a;
+};
+
 // ---------------------------------------------------------------- pointer input
 const screenPt = (e) => {
   const r = view.getBoundingClientRect();
@@ -596,6 +851,7 @@ view.addEventListener('pointerdown', (e) => {
     case 'wash': S.action = beginWash(set, p, e); break;
     case 'strokeErase': S.action = beginStrokeErase(set, p); break;
     case 'move': S.action = beginMove(set, p); break;
+    case 'transform': S.action = beginXf(sp, p); break;
     case 'fill': doFill(set, p); break;
   }
   S.viewDirty = true;
@@ -608,7 +864,10 @@ view.addEventListener('pointermove', (e) => {
   S.viewDirty = true;
   const a = S.action;
   updateStatus(toDoc(sp.x, sp.y));
-  if (!a) return;
+  if (!a) {
+    if (S.tool === 'transform' && !S.space) view.style.cursor = S.xf ? xfCursor(xfHit(S.xf, sp)) : 'default';
+    return;
+  }
   if (a.type === 'pan') {
     S.panX = a.px + sp.x - a.sx;
     S.panY = a.py + sp.y - a.sy;
@@ -648,6 +907,7 @@ const updateCursor = () => {
   if (S.space) view.style.cursor = 'grab';
   else if ('size' in TOOLS[S.tool].opts) view.style.cursor = 'none';
   else if (S.tool === 'move') view.style.cursor = 'move';
+  else if (S.tool === 'transform') view.style.cursor = 'default';
   else view.style.cursor = 'crosshair';
 };
 
@@ -689,6 +949,10 @@ window.addEventListener('keydown', (e) => {
     S.viewDirty = true;
     return;
   }
+  if (S.tool === 'transform' && (e.key === 'Enter' || e.key === 'Escape')) {
+    if (!S.action) settleXf(e.key === 'Enter');
+    return;
+  }
   if (k === 'l' && 'inside' in TOOLS[S.tool].opts) {
     const o = TOOLS[S.tool].opts;
     o.inside = !o.inside;
@@ -709,6 +973,8 @@ window.addEventListener('blur', () => { S.space = false; S.shift = false; update
 
 // ---------------------------------------------------------------- toolbar
 const selectTool = (id) => {
+  if (S.xf && id !== 'transform') settleXf();
+  S.xfStale = true;
   S.tool = id;
   const t = TOOLS[id];
   if (t.layer && S.activeLayer !== t.layer) { S.activeLayer = t.layer; renderSets(); }
@@ -769,12 +1035,39 @@ const renderToolOpts = () => {
     };
     box.append(b);
   }
+  if (S.tool === 'transform') {
+    const scope = el('select', { title: 'Transform the whole set, or only its selected layer' });
+    for (const [v, label] of [['set', 'Set'], ['layer', 'Layer']]) {
+      scope.append(el('option', { value: v, textContent: label, selected: t.opts.scope === v }));
+    }
+    scope.onchange = () => {
+      settleXf();
+      t.opts.scope = scope.value;
+      scope.blur();
+      savePrefs();
+    };
+    const btn = (label, title, fn) => {
+      const b = el('button', { textContent: label, title });
+      b.onclick = () => { b.blur(); fn(); };
+      return b;
+    };
+    const apply = btn('Apply', 'Apply the transform (Enter)', () => settleXf());
+    apply.className = 'accent';
+    box.append(scope, el('div', { className: 'btn-row' },
+      btn('⇋', 'Flip horizontally', () => xfEdit((x) => { x.rot = -x.rot; x.sx = -x.sx; })),
+      btn('⇵', 'Flip vertically', () => xfEdit((x) => { x.rot = -x.rot; x.sy = -x.sy; })),
+      btn('⟲', 'Rotate 90° counter-clockwise', () => xfEdit((x) => { x.rot -= Math.PI / 2; })),
+      btn('⟳', 'Rotate 90° clockwise', () => xfEdit((x) => { x.rot += Math.PI / 2; }))),
+    el('div', { className: 'btn-row' },
+      btn('Reset', 'Discard the pending transform (Esc)', () => settleXf(false)), apply));
+  }
   if (S.tool === 'erase') box.append(el('span', { className: 'tname', textContent: '→ erases the selected layer' }));
   if (S.tool === 'fill') box.append(el('span', { className: 'tname', textContent: 'reads this set’s ink as walls' }));
 };
 
-const undo = () => { if (!S.action) act({ t: 'undo' }); };
-const redo = () => { if (!S.action) act({ t: 'redo' }); };
+// With a transform pending, undo/redo just discard it.
+const undo = () => { if (S.action) return; if (xfPending()) settleXf(false); else act({ t: 'undo' }); };
+const redo = () => { if (S.action) return; if (xfPending()) settleXf(false); else act({ t: 'redo' }); };
 // Any history change may add/remove sets: keep the selection valid and refresh the panel.
 S.history.onChange = () => {
   $('#btnUndo').disabled = !S.history.canUndo;
@@ -850,6 +1143,7 @@ const eye = (checked, onChange) => {
 
 const selectSet = (set) => {
   if (S.activeSet === set) return;
+  settleXf();
   S.activeSet = set;
   renderSets();
   updateStatus();
@@ -914,6 +1208,7 @@ const renderSets = () => {
           eye(L.visible, (v) => prop(set, `layers.${key}.visible`, v)),
           el('span', { textContent: SF.LAYER_INFO[key].label }), blend, op);
         row.onclick = () => {
+          if (S.activeLayer !== key && TOOLS.transform.opts.scope === 'layer') settleXf();
           S.activeLayer = key;
           const t = TOOLS[S.tool];
           if (t.layer && t.layer !== key) selectTool(key === 'ink' ? 'fine' : key === 'flat' ? 'fill' : 'wash');
@@ -1001,13 +1296,16 @@ $('#grain').onchange = (e) => { e.target.blur(); prop(null, 'grain', +e.target.v
 // ---------------------------------------------------------------- file / export
 const projectName = () => S.projectName || 'scene';
 const saveProject = () => {
+  settleXf();
   SF.IO.saveFile(S.doc, S.log, projectName());
   toast('Project saved');
 };
 const exportSet = async (set) => {
+  settleXf();
   if (!(await SF.IO.exportSetPNG(S.doc, set))) toast(`"${set.name}" is empty`);
 };
 const copyImage = async (setOnly) => {
+  settleXf();
   try {
     if (setOnly) {
       const set = S.activeSet;
@@ -1046,6 +1344,7 @@ $('#exportMenu').onclick = async (e) => {
   const kind = e.target.dataset.export;
   if (!kind) return;
   $('#exportMenu').classList.remove('open');
+  settleXf();
   if (kind !== 'video') toast('Exporting…');
   if (kind === 'png') await SF.IO.exportPNG(S.doc, projectName());
   if (kind === 'set') { if (S.activeSet) await exportSet(S.activeSet); }

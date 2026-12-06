@@ -31,6 +31,7 @@ const cost = (ev) => {
     case 'fill': return 12;
     case 'strokeErase': case 'clear': return 5;
     case 'move': return 8;
+    case 'transform': return 10;
     case 'addSet': case 'dupSet': case 'delSet': case 'reorder': return 3;
     case 'prop': return 2;
     case 'undo': case 'redo': return 3;
@@ -38,7 +39,7 @@ const cost = (ev) => {
   }
 };
 
-const PUSHES = new Set(['ink', 'raster', 'wash', 'fill', 'strokeErase', 'clear', 'move', 'addSet', 'dupSet', 'delSet', 'reorder']);
+const PUSHES = new Set(['ink', 'raster', 'wash', 'fill', 'strokeErase', 'clear', 'move', 'transform', 'addSet', 'dupSet', 'delSet', 'reorder']);
 
 // Drop work that was undone and never redone (plus the undo/redo events),
 // leaving a clean sequence that ends in the same final state.

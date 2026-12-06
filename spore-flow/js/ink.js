@@ -272,6 +272,22 @@ SF.Ink.opBBox = (op) => {
   return b;
 };
 
+// Copy of `op` with its points mapped through the affine matrix m = [a, b, c, d, e, f]
+// (canvas setTransform order). Widths are kept, so line weight never changes.
+SF.Ink.transformOp = (op, m) => {
+  const [a, b, c, d, e, f] = m;
+  const src = op.pts, pts = new Array(src.length);
+  for (let i = 0; i < src.length; i += 3) {
+    const x = src[i], y = src[i + 1];
+    pts[i] = a * x + c * y + e;
+    pts[i + 1] = b * x + d * y + f;
+    pts[i + 2] = src[i + 2];
+  }
+  const out = { ...op, pts };
+  delete out._bbox;
+  return out;
+};
+
 // Distance from point to the op's polyline <= r ?
 SF.Ink.hitTest = (op, x, y, r) => {
   if (op.type !== 'ink') return false;

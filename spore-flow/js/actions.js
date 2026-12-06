@@ -12,6 +12,8 @@
 //   {t:'strokeErase', set, removed:[opIndex,...]}
 //   {t:'clear', set, layer}
 //   {t:'move', set, ox, oy}
+//   {t:'transform', set, layers:['ink',...], m:[a,b,c,d,e,f]}  affine transform (set-local coords);
+//     ink points are mapped (widths kept), raster layers are resampled
 //   {t:'addSet', id, name, index} {t:'dupSet', src, id, index} {t:'delSet', set} {t:'reorder', set, dir}
 //   {t:'prop', set?, key:'a.b.c', value}       property change (no undo)
 //   {t:'undo'} {t:'redo'} {t:'session'}        session = history was cleared (project reopened)
@@ -70,6 +72,22 @@ SF.Actions.stampRect = (doc, stamps) => {
   for (let i = 0; i < stamps.length; i += 3) SF.bboxAdd(b, stamps[i], stamps[i + 1], stamps[i + 2] / 2);
   return SF.bboxRect(b, doc.width, doc.height, 2);
 };
+
+// Draw `src` into `dst` through matrix m. Axis-aligned unit matrices (flips, 90°
+// turns, whole-pixel moves) are drawn without smoothing, so they stay lossless.
+SF.Actions.drawTransformed = (dst, src, m) => {
+  const c = dst.getContext('2d');
+  c.save();
+  c.globalCompositeOperation = 'copy';
+  c.globalAlpha = 1;
+  c.setTransform(...m);
+  c.imageSmoothingEnabled = !SF.Actions.isPixelExact(m);
+  c.imageSmoothingQuality = 'high';
+  c.drawImage(src, 0, 0);
+  c.restore();
+};
+SF.Actions.isPixelExact = (m) =>
+  m.slice(0, 4).every((v) => v === 0 || Math.abs(v) === 1) && Number.isInteger(m[4]) && Number.isInteger(m[5]);
 
 const insertSet = (doc, set, index) => {
   doc.sets.splice(index, 0, set);
@@ -169,6 +187,30 @@ SF.Actions.apply = (doc, history, ev) => {
       history.push({
         undo() { set.ox = ox; set.oy = oy; doc.changed(); },
         redo() { set.ox = nx; set.oy = ny; doc.changed(); },
+      });
+      return true;
+    }
+    case 'transform': {
+      const entries = [];
+      for (const key of ev.layers) {
+        if (key === 'ink') {
+          const before = set.inkOps.slice();
+          set.inkOps = before.map((op) => SF.Ink.transformOp(op, ev.m));
+          set.renderInk();
+          entries.push(SF.inkOpsEntry(set, before, set.inkOps.slice()));
+        } else {
+          const patch = SF.rasterPatch(set, key, { x: 0, y: 0, w: W, h: H });
+          const tmp = doc.scratchA;
+          tmp.getContext('2d').clearRect(0, 0, W, H);
+          tmp.getContext('2d').drawImage(set.layers[key].canvas, 0, 0);
+          SF.Actions.drawTransformed(set.layers[key].canvas, tmp, ev.m);
+          set.touch(key);
+          entries.push(patch.finish());
+        }
+      }
+      history.push({
+        undo() { for (let i = entries.length - 1; i >= 0; i--) entries[i].undo(); },
+        redo() { for (const e of entries) e.redo(); },
       });
       return true;
     }

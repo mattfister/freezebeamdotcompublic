@@ -49,9 +49,12 @@ SF.readPixels = (src, x, y, w, h) => {
 // surviving pixels are untouched. Projects saved before canvas reads went
 // through SF.copyCanvas carry a faint noise haze (alpha ~1-3) over the whole
 // layer, which shows up as a hard edge once the set is moved.
-SF.stripFaintAlpha = (canvas) => {
-  const ctx = canvas.getContext('2d');
-  if (!('filter' in ctx)) return;
+// Alpha mask of a canvas (alpha < 8/255 -> 0, else fully opaque), thresholded on
+// the GPU by an SVG filter. Null if canvas filters are unsupported.
+SF.alphaMask = (canvas) => {
+  const m = SF.makeCanvas(canvas.width, canvas.height);
+  const mx = m.getContext('2d');
+  if (!('filter' in mx)) return null;
   if (!document.getElementById('sf-alpha-threshold')) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('width', '0');
@@ -63,10 +66,19 @@ SF.stripFaintAlpha = (canvas) => {
       <feFuncA type="discrete" tableValues="${steps.join(' ')}"/></feComponentTransfer></filter>`;
     document.body.append(svg);
   }
-  const m = SF.makeCanvas(canvas.width, canvas.height);
-  const mx = m.getContext('2d');
   mx.filter = 'url(#sf-alpha-threshold)';
   mx.drawImage(canvas, 0, 0);
+  return m;
+};
+
+// Remove near-invisible pixels (alpha < 8/255) from a layer: the alpha mask is
+// applied with destination-in, so surviving pixels are untouched. Projects saved
+// before canvas reads went through SF.copyCanvas carry a faint noise haze (alpha
+// ~1-3) over the whole layer, which shows up as a hard edge once the set is moved.
+SF.stripFaintAlpha = (canvas) => {
+  const m = SF.alphaMask(canvas);
+  if (!m) return;
+  const ctx = canvas.getContext('2d');
   ctx.save();
   ctx.globalCompositeOperation = 'destination-in';
   ctx.drawImage(m, 0, 0);
@@ -248,14 +260,18 @@ SF.makeZip = (files) => {
 };
 
 // Alpha bounding box of a canvas, or null if fully transparent.
+// Reads the thresholded mask (0 or 255) when possible, so readback noise from
+// anti-fingerprinting can't turn transparent pixels into content.
 SF.alphaBounds = (c) => {
   const { width: W, height: H } = c;
-  const d = SF.readPixels(c).data;
+  const mask = SF.alphaMask(c);
+  const d = SF.readPixels(mask || c).data;
+  const min = mask ? 127 : 2;
   let x0 = W, y0 = H, x1 = -1, y1 = -1;
   for (let y = 0; y < H; y++) {
     const row = y * W * 4;
     for (let x = 0; x < W; x++) {
-      if (d[row + x * 4 + 3] > 2) {
+      if (d[row + x * 4 + 3] > min) {
         if (x < x0) x0 = x;
         if (x > x1) x1 = x;
         if (y < y0) y0 = y;
