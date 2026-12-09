@@ -195,6 +195,7 @@ function buildCard(game) {
   titleLink.className = 'game-title';
   titleLink.href = game.url;
   titleLink.dataset.goatcounterClick = game.url;
+  titleLink.dataset.goatcounterTitle = `${game.title} (title)`;
   titleLink.target = '_blank';
   titleLink.rel = 'noopener noreferrer';
   titleLink.textContent = game.title;
@@ -206,6 +207,7 @@ function buildCard(game) {
     badge.className = 'itch-badge';
     badge.href = p.url;
     badge.dataset.goatcounterClick = p.url;
+    badge.dataset.goatcounterTitle = `${game.title} (${p.name} badge)`;
     badge.target = '_blank';
     badge.rel = 'noopener noreferrer';
     badge.textContent = p.name === 'steam' ? 'Steam ↗' : 'itch.io ↗';
@@ -261,6 +263,7 @@ function buildCapsule(game, hoverTarget) {
   link.className = 'media-capsule';
   link.href = game.url;
   link.dataset.goatcounterClick = game.url;
+  link.dataset.goatcounterTitle = `${game.title} (cover)`;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
 
