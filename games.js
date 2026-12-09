@@ -6,6 +6,22 @@
 // yearDisplay: optional string override shown in UI (e.g. "2025–?"); year stays numeric for sorting
 const GAMES = [
   {
+    title: "The Puzzling Wizard",
+    year: 2026,
+    url: "https://freezebeam.itch.io/the-puzzling-wizard",
+    platforms: [
+      { name: "itch", url: "https://freezebeam.itch.io/the-puzzling-wizard" },
+    ],
+    description: "Putriguts, the Lich King, has trapped you in his dank tower. Push crates, sneeze at skeletons and smash his phylacteries on the way up, but a curse lets you remember only two spells at a time.",
+    capsule: "images/the-puzzling-wizard/capsule.gif",
+    media: [
+      { type: "youtube", id: "4n0zfKcAK-g" },
+      { type: "image", src: "images/the-puzzling-wizard/sneeze.gif" },
+      { type: "image", src: "images/the-puzzling-wizard/freeze.gif" },
+      { type: "image", src: "images/the-puzzling-wizard/kiln.gif" },
+    ]
+  },
+  {
     title: "Realmfold",
     year: 2026,
     url: "https://freezebeam.itch.io/realmfold",
